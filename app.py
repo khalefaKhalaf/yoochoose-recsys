@@ -50,11 +50,13 @@ from sklearn.metrics import (
     roc_curve,
     silhouette_score,
 )
-from sklearn.model_selection import train_test_split
+from sklearn.base import clone
+from sklearn.feature_selection import SelectKBest, f_classif, f_regression
+from sklearn.model_selection import GridSearchCV, train_test_split
 from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
 from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
@@ -987,6 +989,151 @@ def train_gru(train_sequences, val_ids, val_prefixes, val_targets, val_pool, tes
 # --------------------------------------------------------------------------- #
 # general tabular helpers
 # --------------------------------------------------------------------------- #
+
+# --------------------------------------------------------------------------- #
+# reports, data quality and automated feature engineering
+# --------------------------------------------------------------------------- #
+TUNE_GRIDS = {
+    "Logistic Regression": {"C": [0.1, 1.0]},
+    "Decision Tree": {"max_depth": [None, 5]},
+    "Random Forest": {"n_estimators": [50, 150], "max_depth": [None, 8]},
+    "KNN": {"n_neighbors": [3, 7]},
+    "SVM": {"C": [0.5, 1.0]},
+    "Gradient Boosting": {"n_estimators": [50, 150]},
+    "Linear Regression": {"fit_intercept": [True]},
+}
+
+
+def quality_report(frame: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    total = max(1, len(frame))
+    numeric_cols = [c for c in frame.columns if pd.api.types.is_numeric_dtype(frame[c])]
+    for column in frame.columns:
+        series = frame[column]
+        missing = int(series.isna().sum())
+        row = {"Column": str(column), "Type": str(series.dtype), "Missing": missing,
+               "Missing (%)": round(100 * missing / total, 2),
+               "Unique": int(series.nunique(dropna=True)),
+               "Constant": bool(series.nunique(dropna=False) <= 1)}
+        outliers = 0
+        clean = series.dropna()
+        if column in numeric_cols and len(clean) >= 4:
+            q1, q3 = clean.quantile([0.25, 0.75])
+            spread = q3 - q1
+            if spread > 0:
+                low, high = q1 - 1.5 * spread, q3 + 1.5 * spread
+                outliers = int(((clean < low) | (clean > high)).sum())
+        row["IQR outliers"] = outliers
+        row["IQR outliers (%)"] = round(100 * outliers / max(1, len(clean)), 2)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def auto_feature_frame(frame: pd.DataFrame, exclude: list = None) -> tuple:
+    work = frame.copy()
+    added = []
+    exclude = set() if exclude is None else set(exclude)
+    for column in list(frame.columns):
+        if column in exclude:
+            continue
+        series = frame[column]
+        parsed = None
+        if pd.api.types.is_datetime64_any_dtype(series):
+            parsed = series
+        elif series.dtype == object:
+            sample = series.dropna().astype(str).head(200)
+            if len(sample):
+                try:
+                    converted = pd.to_datetime(sample, errors="coerce")
+                except Exception:
+                    converted = None
+                if converted is not None and converted.notna().mean() >= 0.8:
+                    parsed = pd.to_datetime(series, errors="coerce")
+        if parsed is None:
+            continue
+        name = str(column)
+        work[f"{name}_year"] = parsed.dt.year
+        work[f"{name}_month"] = parsed.dt.month
+        work[f"{name}_day"] = parsed.dt.day
+        work[f"{name}_weekday"] = parsed.dt.weekday
+        added.extend([f"{name}_year", f"{name}_month", f"{name}_day", f"{name}_weekday"])
+    numeric = [c for c in work.columns
+               if pd.api.types.is_numeric_dtype(work[c]) and c not in added and c not in exclude]
+    if len(numeric) >= 2:
+        corr = work[numeric].corr(numeric_only=True).abs()
+        pairs = []
+        for index, first in enumerate(numeric):
+            for second in numeric[index + 1:]:
+                value = corr.loc[first, second]
+                if pd.notna(value):
+                    pairs.append((float(value), first, second))
+        pairs.sort(reverse=True)
+        for value, first, second in pairs[:3]:
+            ratio_name = f"{first}_div_{second}"
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ratio = work[first].astype(float) / work[second].astype(float)
+            work[ratio_name] = ratio.replace([np.inf, -np.inf], np.nan)
+            work[f"{first}_minus_{second}"] = work[first].astype(float) - work[second].astype(float)
+            added.extend([ratio_name, f"{first}_minus_{second}"])
+    return work, added
+
+
+def build_report_text(frame: pd.DataFrame, outcome, log_lines: list) -> str:
+    profile = profile_frame(frame)
+    lines = ["# Analysis report", "",
+             f"Generated from the data loaded in this session: {frame.shape[0]:,} rows x "
+             f"{frame.shape[1]} columns.", "", "## 1. Dataset",
+             f"- Rows: {frame.shape[0]:,}",
+             f"- Columns: {frame.shape[1]}",
+             f"- Numeric columns: {len(profile['numeric'])}",
+             f"- Categorical columns: {len(profile['categorical'])}",
+             f"- Missing cells: {int(frame.isna().sum().sum()):,} "
+             f"({100 * frame.isna().to_numpy().mean():.2f}%)",
+             f"- Duplicate rows: {int(frame.duplicated().sum()):,}", "", "## 2. Cleaning"]
+    if log_lines:
+        lines.extend([f"- {line}" for line in log_lines])
+    else:
+        lines.append("- Cleaning was not applied in this session.")
+    lines.extend(["", "## 3. Descriptive statistics"])
+    if profile["numeric"]:
+        lines.extend(["```", frame[profile["numeric"]].describe().T.round(3).to_string(), "```"])
+    else:
+        lines.append("- No numeric columns in the loaded data.")
+    lines.extend(["", "## 4. Models"])
+    table = outcome.get("table") if outcome else None
+    if table is not None and len(table):
+        lines.extend(["```", table.round(4).to_string(index=False), "```",
+                      f"- Selected model: {table.iloc[0]['Model']}",
+                      f"- Ranking metric: {outcome['metric']}"])
+        best_params = outcome.get("best_params") or {}
+        if best_params:
+            lines.append(f"- Tuned parameters: {best_params}")
+    else:
+        lines.append("- No model was trained in this session.")
+    lines.extend(["", "## 5. Notes",
+                  "- Every number above was computed from the data loaded in this session."])
+    return "\n".join(lines)
+
+
+def pdf_report_bytes(text: str, title: str) -> bytes:
+    from matplotlib.backends.backend_pdf import PdfPages
+    buffer = io.BytesIO()
+    lines = text.splitlines()
+    per_page = 46
+    with PdfPages(buffer) as pdf:
+        for start in range(0, max(1, len(lines)), per_page):
+            chunk = lines[start:start + per_page]
+            figure = plt.figure(figsize=(8.27, 11.69))
+            figure.text(0.06, 0.95, title if start == 0 else f"{title} (continued)",
+                        fontsize=14, weight="bold")
+            figure.text(0.06, 0.90, "\n".join(chunk), fontsize=8, family="monospace",
+                        va="top", linespacing=1.35)
+            pdf.savefig(figure)
+            plt.close(figure)
+    buffer.seek(0)
+    return buffer.getvalue()
+
+
 def profile_frame(frame: pd.DataFrame) -> dict:
     numeric_cols = [c for c in frame.columns if pd.api.types.is_numeric_dtype(frame[c])]
     datetime_cols = [c for c in frame.columns if pd.api.types.is_datetime64_any_dtype(frame[c])]
@@ -1069,7 +1216,9 @@ def clean_frame(frame: pd.DataFrame, drop_duplicates: bool, drop_constant: bool,
 
 
 def general_model_run(frame: pd.DataFrame, target: str, task: str, features: list,
-                      model_names: list, test_size: float, scale: bool, seed: int = SEED) -> dict:
+                      model_names: list, test_size: float, scale: bool, seed: int = SEED,
+                      selection: str = "None", select_k: int = 10, tune: bool = False,
+                      encoding: str = "One-hot", balance: bool = False) -> dict:
     data = frame[features + [target]].dropna(subset=[target])
     x = data[features]
     y = data[target]
@@ -1081,9 +1230,12 @@ def general_model_run(frame: pd.DataFrame, target: str, task: str, features: lis
         transformers.append(("num", Pipeline([("impute", SimpleImputer(strategy="median")),
                                               ("scale", StandardScaler() if scale else "passthrough")]), numeric))
     if categorical:
+        if encoding == "Label":
+            encoder = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
+        else:
+            encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
         transformers.append(("cat", Pipeline([("impute", SimpleImputer(strategy="most_frequent")),
-                                              ("encode", OneHotEncoder(handle_unknown="ignore", sparse_output=False))]),
-                             categorical))
+                                              ("encode", encoder)]), categorical))
     preprocessor = ColumnTransformer(transformers)
 
     stratify = None
@@ -1129,16 +1281,45 @@ def general_model_run(frame: pd.DataFrame, target: str, task: str, features: lis
     else:
         library, ensembles = {}, {}
 
-    rows, fitted, predictions = [], {}, {}
+    select_step = None
+    if selection == "SelectKBest" and task in ("classification", "regression"):
+        probe = clone(preprocessor).fit(x_train, y_train)
+        n_output = len(probe.get_feature_names_out())
+        scorer = f_classif if task == "classification" else f_regression
+        select_step = SelectKBest(score_func=scorer, k=max(1, min(int(select_k), n_output)))
+
+    if balance:
+        for collection in (library, ensembles):
+            for key, estimator in list(collection.items()):
+                if "class_weight" in estimator.get_params():
+                    collection[key] = estimator.set_params(class_weight="balanced")
+
+    rows, fitted, predictions, best_params = [], {}, {}, {}
     for name in model_names:
         estimator = library.get(name)
         if estimator is None:
             estimator = ensembles.get(name)
         if estimator is None:
             continue
+        steps = [("prep", preprocessor)]
+        if select_step is not None:
+            steps.append(("select", select_step))
+        steps.append(("model", estimator))
         started = time.time()
-        pipeline = Pipeline([("prep", preprocessor), ("model", estimator)])
-        pipeline.fit(x_train, y_train)
+        pipeline = Pipeline(steps)
+        fit_x, fit_y = x_train, y_train
+        if tune and name in TUNE_GRIDS and name not in ensembles:
+            if len(x_train) > 20000:
+                sample = x_train.sample(20000, random_state=seed)
+                fit_x, fit_y = sample, y_train.loc[sample.index]
+            grid = {f"model__{key}": value for key, value in TUNE_GRIDS[name].items()}
+            search = GridSearchCV(pipeline, grid, cv=3, n_jobs=1,
+                                  scoring="f1_weighted" if task == "classification" else "r2")
+            search.fit(fit_x, fit_y)
+            pipeline = search.best_estimator_
+            best_params[name] = search.best_params_
+        else:
+            pipeline.fit(fit_x, fit_y)
         elapsed = time.time() - started
         predicted = pipeline.predict(x_test)
         fitted[name] = pipeline
@@ -1164,7 +1345,8 @@ def general_model_run(frame: pd.DataFrame, target: str, task: str, features: lis
     metric = "F1-Score" if task == "classification" else "R2"
     table = pd.DataFrame(rows).sort_values(metric, ascending=False).reset_index(drop=True) if rows else pd.DataFrame()
     return {"table": table, "fitted": fitted, "predictions": predictions, "y_test": y_test,
-            "x_test": x_test, "task": task, "metric": metric, "features": features}
+            "x_test": x_test, "task": task, "metric": metric, "features": features,
+            "best_params": best_params}
 
 
 def run_clustering(frame: pd.DataFrame, features: list, algorithm: str, n_clusters: int,
@@ -1705,12 +1887,16 @@ def general_ui(frame: pd.DataFrame):
                     "5 · Preprocessing", "6 · Modelling", "7 · Export"])
 
     with tabs[0]:
-        st.subheader("Dataset overview")
+        st.subheader("Dashboard")
+        st.caption("Key figures for the file loaded in this session.")
         metrics = st.columns(4)
         metrics[0].metric("Rows", fmt_int(frame.shape[0]))
         metrics[1].metric("Columns", fmt_int(frame.shape[1]))
         metrics[2].metric("Numeric columns", len(profile["numeric"]))
         metrics[3].metric("Categorical columns", len(profile["categorical"]))
+        metrics_two = st.columns(2)
+        metrics_two[0].metric("Missing cells", f"{100 * frame.isna().to_numpy().mean():.2f}%")
+        metrics_two[1].metric("Duplicate rows", fmt_int(int(frame.duplicated().sum())))
         st.markdown("**Columns, types and missing values**")
         st.dataframe(profile["missing"], hide_index=True)
         st.markdown("**First rows**")
@@ -1771,6 +1957,17 @@ def general_ui(frame: pd.DataFrame):
             st.dataframe(cleaned.head(10))
             download_frame(cleaned, "Download cleaned data (CSV)", "cleaned_data.csv", "dl_gen_clean")
             download_excel(cleaned, "Download cleaned data (Excel)", "cleaned_data.xlsx", "dl_gen_clean_x")
+
+        st.markdown("**Data quality report**")
+        st.caption(f"{int(frame.duplicated().sum()):,} duplicate rows in the file as loaded. "
+                   "The table below is built from the file as loaded, before any cleaning is applied.")
+        if st.button("Build the data quality report", key="build_quality"):
+            st.session_state["gen_quality"] = quality_report(frame)
+        quality = st.session_state.get("gen_quality")
+        if quality is not None:
+            st.dataframe(quality, hide_index=True)
+            download_frame(quality, "Download data quality report (CSV)", "data_quality_report.csv",
+                           "dl_quality")
 
     working = st.session_state.get("gen_frame")
     working = frame if working is None else working
@@ -1875,6 +2072,18 @@ def general_ui(frame: pd.DataFrame):
         features_default = [c for c in working.columns if c != target]
         features = st.multiselect("Feature columns", features_default, default=features_default[:12],
                                   key="features")
+        high_cardinality = [c for c in features if working[c].nunique(dropna=True) > 50]
+        if high_cardinality:
+            st.warning("These columns have more than 50 distinct values and are one-hot encoded, which can be "
+                       "very slow on a large file: " + ", ".join(map(str, high_cardinality[:6])) + ".")
+        selection = st.selectbox("Feature selection", ["None", "SelectKBest"], key="feature_select")
+        select_k = len(features)
+        if selection == "SelectKBest":
+            if len(features) >= 3:
+                select_k = st.slider("Keep how many features", 2, len(features),
+                                     min(10, len(features)), key="select_k")
+            else:
+                st.caption("Select at least three features to use SelectKBest.")
         task = "clustering"
         if target != "(none)":
             target_series = working[target].dropna()
@@ -1886,9 +2095,32 @@ def general_ui(frame: pd.DataFrame):
         else:
             st.info("No target selected: the modelling tab will run clustering.")
         scale = st.checkbox("Scale numeric features (StandardScaler)", value=True)
+        encoding = st.selectbox("Categorical encoding", ["One-hot", "Label"], key="encoding")
+        balance = st.checkbox("Balance class weights (classification only)", value=False, key="balance")
         test_size = st.slider("Test size", 0.1, 0.5, 0.2, 0.05)
         st.caption("Categorical features are one-hot encoded, numeric features are median-imputed, and the "
                    "split is stratified for classification when every class has at least two rows.")
+
+        st.markdown("**Automatic feature engineering**")
+        st.caption("Adds calendar parts for date columns and ratio and difference columns for the three "
+                   "most correlated numeric pairs. Nothing is added to the working data until you apply it.")
+        if st.button("Generate features automatically", key="auto_fe"):
+            engineered, added = auto_feature_frame(
+                working, [target] if target != "(none)" else [])
+            st.session_state["gen_engineered"] = engineered
+            st.session_state["gen_engineered_added"] = added
+        engineered = st.session_state.get("gen_engineered")
+        if engineered is not None:
+            added = st.session_state.get("gen_engineered_added", [])
+            if added:
+                st.dataframe(engineered[added].head(10))
+                download_frame(engineered[added], "Download generated features (CSV)",
+                               "generated_features.csv", "dl_auto_fe")
+                if st.button("Use the engineered frame as the working data", key="use_auto_fe"):
+                    st.session_state["gen_frame"] = engineered
+                    st.success("The engineered frame is now the working data.")
+            else:
+                st.info("No date columns and no numeric pairs were found to engineer from.")
 
     with tabs[5]:
         st.subheader("Modelling")
@@ -1897,6 +2129,10 @@ def general_ui(frame: pd.DataFrame):
         task = st.session_state.get("task", "clustering")
         scale = st.session_state.get("scale", True)
         test_size = st.session_state.get("test_size", 0.2)
+        selection = st.session_state.get("feature_select", "None")
+        select_k = st.session_state.get("select_k", len(features))
+        encoding = st.session_state.get("encoding", "One-hot")
+        balance = st.session_state.get("balance", False)
         if not features:
             st.info("Choose the target and features in the Preprocessing tab first.")
         elif target == "(none)":
@@ -1929,11 +2165,17 @@ def general_ui(frame: pd.DataFrame):
                 options = ["Linear Regression", "Decision Tree", "Random Forest", "Gradient Boosting",
                            "Ensemble: Voting Regressor"]
             chosen_models = st.multiselect("Models", options, default=options[:3])
+            tune = st.checkbox("Tune hyperparameters (GridSearchCV, cv=3)", value=False, key="tune_models")
+            if tune:
+                st.caption("Small grids, three folds, on the training split only. Above 20,000 training rows "
+                           "the search runs on a 20,000-row sample of it.")
             if st.button("Train and evaluate", type="primary", key="run_general"):
                 with st.spinner("Training ..."):
                     try:
                         outcome = general_model_run(working, target, task, features, chosen_models,
-                                                    test_size, scale)
+                                                    test_size, scale, selection=selection,
+                                                    select_k=select_k, tune=tune, encoding=encoding,
+                                                    balance=balance)
                         st.session_state["gen_results"] = outcome
                     except Exception as exc:
                         st.error(f"Training failed: {exc}")
@@ -1941,6 +2183,11 @@ def general_ui(frame: pd.DataFrame):
             if outcome:
                 st.markdown("**Model comparison**")
                 st.dataframe(outcome["table"].round(4), hide_index=True)
+                if outcome.get("best_params"):
+                    st.markdown("**Tuned parameters**")
+                    st.dataframe(pd.DataFrame([{"Model": key, "Best parameters": str(value)}
+                                               for key, value in outcome["best_params"].items()]),
+                                 hide_index=True)
                 download_frame(outcome["table"].round(6), "Download metrics (CSV)", "model_metrics.csv",
                                "dl_metrics")
                 best = outcome["table"].iloc[0]["Model"] if len(outcome["table"]) else None
@@ -1990,6 +2237,8 @@ def general_ui(frame: pd.DataFrame):
                     pipeline = outcome["fitted"][best]
                     final_model = pipeline.named_steps["model"]
                     names = pipeline.named_steps["prep"].get_feature_names_out()
+                    if "select" in pipeline.named_steps:
+                        names = np.asarray(names)[pipeline.named_steps["select"].get_support()]
                     if hasattr(final_model, "feature_importances_"):
                         importance = pd.DataFrame({"Feature": names,
                                                    "Importance": final_model.feature_importances_}) \
@@ -2022,6 +2271,22 @@ def general_ui(frame: pd.DataFrame):
             download_frame(outcome["table"].round(6), "Model metrics (CSV)", "model_metrics.csv", "dl_export_metrics")
             st.download_button("Trained pipeline (pickle)", pickle.dumps(outcome["fitted"]),
                                file_name="trained_models.pkl", key="dl_export_models")
+        st.markdown("**Reports**")
+        st.caption("Built from what this session actually computed: the loaded data, the cleaning log and the "
+                   "model comparison. Anything not run in this session is marked as not run.")
+        if st.button("Build the analysis report", key="build_report"):
+            st.session_state["gen_report"] = build_report_text(
+                st.session_state.get("gen_frame", frame), st.session_state.get("gen_results"),
+                st.session_state.get("gen_log", []))
+        report_text = st.session_state.get("gen_report")
+        if report_text:
+            st.download_button("Analysis report (Markdown)", report_text.encode("utf-8"),
+                               file_name="analysis_report.md", mime="text/markdown", key="dl_report_md")
+            st.download_button("Analysis report (PDF)", pdf_report_bytes(report_text, "Analysis report"),
+                               file_name="analysis_report.pdf", mime="application/pdf",
+                               key="dl_report_pdf")
+            with st.expander("Preview the report"):
+                st.text(report_text[:4000])
         st.caption("Every figure in this app also has its own PNG download button next to the chart.")
 
 
