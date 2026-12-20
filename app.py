@@ -2261,6 +2261,37 @@ def general_ui(frame: pd.DataFrame):
                             st.dataframe(output.head(20))
                             download_frame(output, "Download predictions (CSV)", "predictions.csv", "dl_preds")
 
+        st.markdown("**Reuse a pipeline you saved earlier**")
+        st.caption("Load a pickle exported from this app, score a new file with it, and skip training entirely.")
+        saved_file = st.file_uploader("Saved pipeline (pickle)", type=["pkl", "pickle"], key="load_pickle")
+        if saved_file is not None:
+            bundle = None
+            try:
+                bundle = pickle.loads(saved_file.getvalue())
+            except Exception as exc:
+                st.error(f"Could not read that file: {exc}")
+            if isinstance(bundle, dict) and bundle:
+                st.success("Loaded " + str(len(bundle)) + " trained pipeline(s): " + ", ".join(map(str, bundle)))
+                pick = st.selectbox("Pipeline", list(bundle), key="pick_pipeline")
+                reuse_file = st.file_uploader("Data to score", type=["csv", "xlsx"], key="reuse_upload")
+                if reuse_file is not None:
+                    reuse_data = cached_read_bytes(reuse_file.getvalue(), reuse_file.name, 200_000, "auto")
+                    saved_pipeline = bundle[pick]
+                    needed = list(getattr(saved_pipeline, "feature_names_in_", []))
+                    absent = [c for c in needed if c not in reuse_data.columns]
+                    if absent:
+                        st.error("Missing columns: " + ", ".join(map(str, absent)))
+                    else:
+                        try:
+                            scored = reuse_data.copy()
+                            scored["prediction"] = saved_pipeline.predict(
+                                reuse_data[needed] if needed else reuse_data)
+                            st.dataframe(scored.head(20))
+                            download_frame(scored, "Download predictions (CSV)",
+                                           "saved_pipeline_predictions.csv", "dl_saved_preds")
+                        except Exception as exc:
+                            st.error(f"Prediction failed: {exc}")
+
     with tabs[6]:
         st.subheader("Export")
         working = st.session_state.get("gen_frame", frame)

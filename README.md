@@ -4,7 +4,7 @@ How to run the two deliverables of this project on Windows:
 
 | File | What it is |
 | --- | --- |
-| `notebook.ipynb` | The notebook: cleaning, EDA, preprocessing, 11 methods, evaluation. Already executed, all outputs saved. Your copy may carry a suffix such as `-4d48b487`; the name does not matter. |
+| `04_YooChoose_Data_Preprocessing_fixed_executed_fairpool.ipynb` | The notebook: cleaning, EDA, preprocessing, 11 methods, evaluation. Already executed, all outputs saved. Your copy may carry a suffix such as `-4d48b487`; the name does not matter. |
 | `app.py` | The Streamlit application: one file, runs the same workflow on any click log, plus a general tabular workspace. If your copy is named differently (for example `app-aa8a888a.py`), either rename it to `app.py` or use its real name in the `streamlit run` command below. |
 | `yoochoose-clicks.dat` | The raw click log (you already have it). Needed only to re-run the notebook. |
 | `yoochoose-buys.dat` | Optional, used by the buys cleaning demonstration only. |
@@ -151,3 +151,17 @@ Official YooChoose archive (RecSys Challenge 2015):
 
 Extract it and keep `yoochoose-clicks.dat` (required) and `yoochoose-buys.dat` (optional) next to the notebook.
 The team already has the extracted copy, so this is only needed on a new machine.
+
+If you only want to see the application running and have no data at hand, choose
+**Synthetic demo click log** in the sidebar: it generates a click log, so the whole
+session workflow runs with no download at all.
+
+---
+
+## 7. Saving a trained model and using it again
+
+The Export tab of the general workspace writes every fitted pipeline to
+`trained_models.pkl`. To use one after a restart, open the Modelling tab, load that
+file under **Reuse a pipeline you saved earlier**, pick a pipeline and score a new CSV
+or Excel file with it. Nothing is retrained: the saved model predicts directly, and the
+predictions download as a CSV.

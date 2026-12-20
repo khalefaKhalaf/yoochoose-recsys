@@ -115,7 +115,7 @@ q
 1 0 0 1 62.69291 277.3701 cm
 q
 BT 1 0 0 1 2 19 Tm /F1 10 Tf 12 TL .109804 .109804 .109804 rg (\177) Tj ET
-BT 1 0 0 1 11 19 Tm .5 0 Td 14.4 TL /F2 9.8 Tf .109804 .109804 .109804 rg (Web application \(interface\):) Tj /F1 9.8 Tf ( ) Tj /F3 9.8 Tf (app.py) Tj /F1 9.8 Tf ( - one self-contained Streamlit file \(2,332 lines\) that runs the same) Tj T* -0.5 0 Td (comparison on any click log and adds a general tabular analysis workspace.) Tj T* ET
+BT 1 0 0 1 11 19 Tm .5 0 Td 14.4 TL /F2 9.8 Tf .109804 .109804 .109804 rg (Web application \(interface\):) Tj /F1 9.8 Tf ( ) Tj /F3 9.8 Tf (app.py) Tj /F1 9.8 Tf ( - one self-contained Streamlit file \(2,363 lines\) that runs the same) Tj T* -0.5 0 Td (comparison on any click log and adds a general tabular analysis workspace.) Tj T* ET
 Q
 Q
 q
@@ -726,7 +726,7 @@ Q
 q
 1 0 0 1 62.69291 712.8315 cm
 q
-BT 1 0 0 1 0 33.4 Tm 1.528148 Tw 14.4 TL /F3 9.8 Tf .109804 .109804 .109804 rg (app.py) Tj /F1 9.8 Tf ( is a single self-contained file \(2,332 lines, no local modules, no saved model files needed\) that) Tj T* 0 Tw .732787 Tw (rebuilds the notebook's workflow on any click log and adds a general tabular workspace for the rest of the) Tj T* 0 Tw (requirements checklist. It has two workflows, chosen in the sidebar.) Tj T* ET
+BT 1 0 0 1 0 33.4 Tm 1.528148 Tw 14.4 TL /F3 9.8 Tf .109804 .109804 .109804 rg (app.py) Tj /F1 9.8 Tf ( is a single self-contained file \(2,363 lines, no local modules, no saved model files needed\) that) Tj T* 0 Tw .732787 Tw (rebuilds the notebook's workflow on any click log and adds a general tabular workspace for the rest of the) Tj T* 0 Tw (requirements checklist. It has two workflows, chosen in the sidebar.) Tj T* ET
 Q
 Q
 q
