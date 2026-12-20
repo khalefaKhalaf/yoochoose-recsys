@@ -5,6 +5,7 @@ scikit-learn==1.7.2
 matplotlib==3.10.9
 seaborn==0.13.2
 joblib
+openpyxl==3.1.5
 
 # Web application
 streamlit==1.65.0
@@ -12,7 +13,7 @@ streamlit==1.65.0
 # Notebook only: needed to re-run section 4.5B (GRU4Rec) and everything after it.
 # The delivered notebook is already executed, so you can open it and read the results
 # without installing this. The Streamlit app does not need it either.
-tensorflow
+tensorflow-cpu
 
 # Notebook extras
 ipywidgets

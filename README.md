@@ -4,7 +4,7 @@ How to run the two deliverables of this project on Windows:
 
 | File | What it is |
 | --- | --- |
-| `04_YooChoose_Data_Preprocessing_fixed_executed_fairpool.ipynb` | The notebook: cleaning, EDA, preprocessing, 11 methods, evaluation. Already executed, all outputs saved. Your copy may carry a suffix such as `-4d48b487`; the name does not matter. |
+| `notebook.ipynb` | The notebook: cleaning, EDA, preprocessing, 11 methods, evaluation. Already executed, all outputs saved. |
 | `app.py` | The Streamlit application: one file, runs the same workflow on any click log, plus a general tabular workspace. If your copy is named differently (for example `app-aa8a888a.py`), either rename it to `app.py` or use its real name in the `streamlit run` command below. |
 | `yoochoose-clicks.dat` | The raw click log (you already have it). Needed only to re-run the notebook. |
 | `yoochoose-buys.dat` | Optional, used by the buys cleaning demonstration only. |
